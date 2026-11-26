@@ -1,80 +1,92 @@
-from common.dynamodb import table, json_dumps
-import json, time, os, uuid
-from decimal import Decimal
+"""Stock: deliveries, adjustments and the movement ledger.
 
-ITEMS_TABLE = os.environ.get("ITEMS_TABLE", "Items")
-MOVES_TABLE = os.environ.get("MOVES_TABLE", "StockMovements")
+Routes
+  POST /stock/in          add stock (delivery, correction)
+  POST /stock/out         remove stock (waste, breakage, manual sale)
+  GET  /stock/movements   ledger for one item: ?sku=ESP-001[&limit=50]
 
-CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization"
-}
+Each change updates the item and writes a movement in one transaction.
+Movements are queried through the ``sku-ts-index`` GSI, newest first.
+"""
 
-def _response(status, body):
-    headers = {"Content-Type": "application/json", **CORS}
-    return {"statusCode": status, "headers": headers, "body": json_dumps(body)}
+from typing import Any
 
-def _normalize(event):
-    rc = event.get("requestContext", {})
-    body = event.get("body")
-    if isinstance(rc, dict) and rc.get("http"):  # v2
-        method = rc["http"].get("method")
-        path = event.get("rawPath") or event.get("path", "")
-        return method, path, body
-    # v1 with stage
-    method = event.get("httpMethod")
-    path = event.get("path", "") or ""
-    stage = rc.get("stage")
-    if stage and path.startswith(f"/{stage}"):
-        path = path[len(stage) + 1 :]
-    return method, path or "/", body
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
-def handler(event, context):
-    method, path, body = _normalize(event)
+from common import validation as v
+from common.dynamodb import client, table
+from common.http import (
+    ApiError,
+    Request,
+    api_handler,
+    bad_request,
+    conflict,
+    method_not_allowed,
+    not_found,
+)
+from common.ledger import IN, ITEMS_TABLE, MOVES_TABLE, OUT, adjust_stock, movement, put_movement
 
-    # CORS preflight
-    if method == "OPTIONS":
-        return _response(200, {})
+MOVES_BY_SKU_INDEX = "sku-ts-index"
 
-    if path == "/stock/in" and method == "POST":
-        data = json.loads(body or "{}")
-        return stock_in(data)
-    if path == "/stock/out" and method == "POST":
-        data = json.loads(body or "{}")
-        return stock_out(data)
 
-    return _response(404, {"error": "Not found"})
+def route(req: Request) -> tuple[int, Any]:
+    if req.resource != "/stock/{proxy+}":
+        raise not_found("Route not found")
+    if req.proxy in ("in", "out"):
+        if req.method != "POST":
+            raise method_not_allowed(req)
+        return 200, move_stock(req.json(), IN if req.proxy == "in" else OUT)
+    if req.proxy == "movements":
+        if req.method != "GET":
+            raise method_not_allowed(req)
+        return 200, list_movements(req.query)
+    raise not_found("Route not found")
 
-def stock_in(data: dict):
-    sku = data.get("sku"); qty = int(data.get("qty", 0)); reason = data.get("reason", "adjustment")
-    if not sku or qty <= 0:
-        return _response(400, {"error": "Invalid sku/qty"})
-    items = table(ITEMS_TABLE)
-    resp = items.update_item(
-        Key={"sku": sku},
-        UpdateExpression="SET stock = if_not_exists(stock, :z) + :inc",
-        ExpressionAttributeValues={":inc": qty, ":z": 0},
-        ReturnValues="ALL_NEW"
+
+handler = api_handler(route)
+
+
+def move_stock(body: dict[str, Any], direction: str) -> dict[str, Any]:
+    v.reject_unknown(body, {"sku", "qty", "reason"})
+    sku = v.sku(body.get("sku"))
+    qty = v.quantity(body.get("qty"))
+    reason = v.reason(body.get("reason"), default="delivery" if direction == IN else "adjustment")
+
+    record = movement(sku, qty, direction, reason)
+    delta = qty if direction == IN else -qty
+    try:
+        client().transact_write_items(TransactItems=[adjust_stock(sku, delta), put_movement(record)])
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "TransactionCanceledException":
+            raise
+        item = table(ITEMS_TABLE).get_item(Key={"sku": sku}).get("Item")
+        if item is None:
+            raise not_found(f"Item {sku} not found") from exc
+        raise conflict(
+            "INSUFFICIENT_STOCK",
+            f"Cannot remove {qty} of {sku}; only {item['stock']} in stock",
+            {"sku": sku, "requested": qty, "available": item["stock"]},
+        ) from exc
+
+    item = table(ITEMS_TABLE).get_item(Key={"sku": sku})["Item"]
+    return {"item": item, "movement": record}
+
+
+def list_movements(query: dict[str, str]) -> list[dict[str, Any]]:
+    if "sku" not in query:
+        raise bad_request("Query parameter 'sku' is required")
+    sku = v.sku(query["sku"])
+    try:
+        limit = int(query.get("limit", "50"))
+    except ValueError as exc:
+        raise bad_request("'limit' must be a whole number") from exc
+    if not 1 <= limit <= 200:
+        raise ApiError(400, "VALIDATION_ERROR", "'limit' must be between 1 and 200")
+    result = table(MOVES_TABLE).query(
+        IndexName=MOVES_BY_SKU_INDEX,
+        KeyConditionExpression=Key("sku").eq(sku),
+        ScanIndexForward=False,
+        Limit=limit,
     )
-    moves = table(MOVES_TABLE)
-    movement = {"id": str(uuid.uuid4()), "sku": sku, "qty": qty, "type": "IN", "ts": int(time.time()), "reason": reason}
-    moves.put_item(Item=movement)
-    return _response(200, {"item": resp["Attributes"], "movement": movement})
-
-def stock_out(data: dict):
-    sku = data.get("sku"); qty = int(data.get("qty", 0)); reason = data.get("reason", "sale")
-    if not sku or qty <= 0:
-        return _response(400, {"error": "Invalid sku/qty"})
-    items = table(ITEMS_TABLE)
-    resp = items.update_item(
-        Key={"sku": sku},
-        UpdateExpression="SET stock = stock - :dec",
-        ConditionExpression="attribute_exists(sku) AND stock >= :dec",
-        ExpressionAttributeValues={":dec": qty},
-        ReturnValues="ALL_NEW"
-    )
-    moves = table(MOVES_TABLE)
-    movement = {"id": str(uuid.uuid4()), "sku": sku, "qty": qty, "type": "OUT", "ts": int(time.time()), "reason": reason}
-    moves.put_item(Item=movement)
-    return _response(200, {"item": resp["Attributes"], "movement": movement})
+    return result.get("Items", [])

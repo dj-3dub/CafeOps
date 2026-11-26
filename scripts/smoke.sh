@@ -1,70 +1,98 @@
-echo "=== CafeOps Smoke Test ===" >&2
 #!/usr/bin/env bash
+# End-to-end smoke test against a deployed CafeOps API (LocalStack or AWS).
+# Exercises every route through API Gateway -> Lambda -> DynamoDB, including the
+# failure paths that matter: overselling, partial orders, invalid transitions.
+#
+# Usage: scripts/smoke.sh <api-base-url>
 set -euo pipefail
 
-# --- deps ---
-command -v jq >/dev/null 2>&1 || { echo "Installing jq..." >&2; sudo apt-get update && sudo apt-get install -y jq >/dev/null; }
+API="${1:?usage: smoke.sh <api-base-url>}"
+API="${API%/}"
+for tool in curl jq; do
+  command -v "$tool" >/dev/null || { echo "smoke.sh needs $tool" >&2; exit 2; }
+done
 
-# --- API base URL ---
-if [[ -f infra/terraform/terraform_api_url.txt ]]; then
-  API="$(head -n1 infra/terraform/terraform_api_url.txt)"
-else
-  API="$(make -s outputs | head -n1)"
-fi
-[[ -n "${API:-}" ]] || { echo "❌ API base URL is empty. Run: make outputs" >&2; exit 1; }
+SKU="SMK-$(date +%s)" # unique per run, so the test never collides with real data
+OUT="$(mktemp)"
+trap 'rm -f "$OUT"' EXIT
+PASSED=0
+FAILED=0
+BODY=""
+STATUS=""
 
-echo "🔗 Using API: $API" >&2
-curl -sS http://localhost:4566/_localstack/health | jq .services.apigateway >/dev/null 2>&1 \
-  && echo "✅ LocalStack is up" >&2 || echo "⚠️  Couldn't confirm LocalStack health (continuing)" >&2
+call() { # call METHOD PATH [JSON]
+  local args=(-sS -o "$OUT" -w '%{http_code}' -X "$1" "$API$2")
+  if [[ $# -ge 3 ]]; then args+=(-H 'Content-Type: application/json' -d "$3"); fi
+  STATUS="$(curl "${args[@]}")"
+  BODY="$(cat "$OUT")"
+}
 
-pass() { echo "✅ $*" >&2; }
-fail() { echo "❌ $*" >&2; exit 1; }
-
-# curl wrapper writes logs to stderr and echoes only status to stdout
-req() {
-  local method="$1"; shift
-  local path="$1"; shift
-  local data="${1-}"
-  local url="${API}${path}"
-
-  local resp status body
-  if [[ -n "$data" ]]; then
-    resp="$(curl -sS -w $'\n%{http_code}' -X "$method" "$url" -H 'Content-Type: application/json' -d "$data")" || true
-  else
-    resp="$(curl -sS -w $'\n%{http_code}' -X "$method" "$url")" || true
+check() { # check DESCRIPTION EXPECTED_STATUS [JQ_EXPRESSION_THAT_MUST_BE_TRUE]
+  local ok=1
+  [[ "$STATUS" == "$2" ]] || ok=0
+  if [[ $ok -eq 1 && $# -ge 3 ]]; then
+    jq -e "$3" >/dev/null 2>&1 <<<"$BODY" || ok=0
   fi
-  status="$(echo "$resp" | tail -n1)"
-  body="$(echo "$resp" | sed '$d')"
-
-  echo "→ $method $path  (HTTP $status)" >&2
-  if [[ -n "$body" ]]; then echo "$body" | jq . >/dev/null 2>&1 && echo "$body" | jq . >&2 || echo "$body" >&2; fi
-  echo >&2
-
-  echo "$status"
+  if [[ $ok -eq 1 ]]; then
+    PASSED=$((PASSED + 1))
+    printf '  \033[32mPASS\033[0m %s\n' "$1"
+  else
+    FAILED=$((FAILED + 1))
+    printf '  \033[31mFAIL\033[0m %s (HTTP %s, wanted %s)\n       %s\n' "$1" "$STATUS" "$2" "$BODY"
+  fi
 }
 
-expect_2xx() {
-  local status="$1"; local msg="$2"
-  [[ "$status" =~ ^2[0-9][0-9]$ ]] && pass "$msg" || fail "$msg (HTTP $status)"
-}
+echo "Smoke testing $API"
 
-echo "=== Inventory API Smoke Test ===" >&2
+echo "Items"
+call POST /items "{\"sku\":\"$SKU\",\"name\":\"Smoke Test Roast\",\"price\":5.25,\"stock\":10}"
+check "create item" 201 '.stock == 10 and .price == 5.25'
+call POST /items "{\"sku\":\"$SKU\",\"name\":\"Duplicate\",\"price\":1,\"stock\":1}"
+check "duplicate SKU rejected" 409 '.error.code == "ALREADY_EXISTS"'
+call GET "/items/$SKU"
+check "get item" 200 '.name == "Smoke Test Roast"'
+call GET /items
+check "list items" 200 "map(.sku) | index(\"$SKU\") != null"
+call PUT "/items/$SKU" '{"price":5.50}'
+check "update price" 200 '.price == 5.5'
+call POST /items '{"sku":"bad sku","name":"x","price":1}'
+check "invalid input rejected" 400 '.error.code == "VALIDATION_ERROR"'
 
-st="$(req GET /items)";           expect_2xx "$st" "GET /items responded"
-st="$(req POST /items '{"sku":"ESP-001","name":"Espresso","price":3.5,"stock":10}')" ; expect_2xx "$st" "POST /items created/ok"
-st="$(req GET /items/ESP-001)";   expect_2xx "$st" "GET /items/ESP-001 returned"
-st="$(req PUT /items/ESP-001 '{"price":3.75,"stock":12}')" ; expect_2xx "$st" "PUT /items/ESP-001 updated"
-st="$(req POST /stock/in  '{"sku":"ESP-001","qty":5,"reason":"delivery"}')" ; expect_2xx "$st" "POST /stock/in ok"
-st="$(req POST /stock/out '{"sku":"ESP-001","qty":3,"reason":"sale"}')"     ; expect_2xx "$st" "POST /stock/out ok"
-st="$(req POST /orders    '{"items":[{"sku":"ESP-001","qty":2}]}' )"        ; expect_2xx "$st" "POST /orders ok"
-st="$(req GET /orders)";          expect_2xx "$st" "GET /orders ok"
+echo "Stock"
+call POST /stock/in "{\"sku\":\"$SKU\",\"qty\":5,\"reason\":\"delivery\"}"
+check "stock in" 200 '.item.stock == 15'
+call POST /stock/out "{\"sku\":\"$SKU\",\"qty\":3,\"reason\":\"waste\"}"
+check "stock out" 200 '.item.stock == 12'
+call POST /stock/out "{\"sku\":\"$SKU\",\"qty\":999}"
+check "overselling blocked" 409 '.error.code == "INSUFFICIENT_STOCK"'
+call GET "/stock/movements?sku=$SKU"
+check "movement ledger" 200 'length == 3 and .[0].reason == "waste"'
 
-# Negative stock should fail (non-2xx expected)
-st="$(req POST /stock/out '{"sku":"ESP-001","qty":9999,"reason":"oops"}')"
-if [[ "$st" =~ ^2[0-9][0-9]$ ]]; then
-  echo "⚠️  Expected failure on huge stock-out, but got 2xx" >&2
-else
-  pass "Negative stock guard triggered (HTTP $st)"
-fi
+echo "Orders"
+call POST /orders "{\"items\":[{\"sku\":\"$SKU\",\"qty\":2}]}"
+check "place order" 201 '.status == "PLACED" and .total == 11'
+ORDER_ID="$(jq -r .id <<<"$BODY")"
+call POST /orders "{\"items\":[{\"sku\":\"$SKU\",\"qty\":1},{\"sku\":\"$SKU-X\",\"qty\":1}]}"
+check "unknown SKU rejects the whole order" 404 '.error.code == "UNKNOWN_SKU"'
+call GET "/items/$SKU"
+check "stock reflects only the successful order" 200 '.stock == 10'
+call PATCH "/orders/$ORDER_ID" '{"status":"COMPLETED"}'
+check "cannot skip a status" 409 '.error.code == "INVALID_TRANSITION"'
+call PATCH "/orders/$ORDER_ID" '{"status":"CANCELLED"}'
+check "cancel order" 200 '.status == "CANCELLED"'
+call GET "/items/$SKU"
+check "cancel returned the stock" 200 '.stock == 12'
+call GET "/orders/$ORDER_ID"
+check "order history recorded" 200 '.history | length == 2'
 
-echo "🎉 Smoke test completed." >&2
+echo "Platform"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -X OPTIONS "$API/items" \
+  -H 'Origin: http://localhost:8080' -H 'Access-Control-Request-Method: POST')"
+BODY=""
+check "CORS preflight" 200
+call DELETE "/items/$SKU"
+check "delete item" 204
+
+echo
+echo "Passed: $PASSED  Failed: $FAILED"
+[[ $FAILED -eq 0 ]]

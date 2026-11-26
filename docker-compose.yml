@@ -1,13 +1,20 @@
 services:
   localstack:
-    image: localstack/localstack:latest
+    # Pinned: LocalStack releases after 4.14 require an auth token to start.
+    # See docs/decisions/0001-pin-localstack.md.
+    image: localstack/localstack:4.14.0
+    container_name: cafeops-localstack
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"
     environment:
-      - SERVICES=lambda,apigateway,dynamodb,iam,logs,sts,cloudwatch
-      - LAMBDA_EXECUTOR=docker-reuse
-      - DEBUG=1
+      - SERVICES=apigateway,dynamodb,iam,lambda,logs,sts
       - AWS_DEFAULT_REGION=us-east-1
+      - DEBUG=${LOCALSTACK_DEBUG:-0}
     volumes:
-      - "./.localstack:/var/lib/localstack"
+      # LocalStack runs each Lambda in its own container, so it needs the Docker socket.
       - "/var/run/docker.sock:/var/run/docker.sock"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20

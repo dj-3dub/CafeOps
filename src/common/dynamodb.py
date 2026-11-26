@@ -1,34 +1,63 @@
+"""DynamoDB access shared by every handler.
+
+Clients are created lazily and cached per container, so they are reused across
+warm Lambda invocations but are not built at import time (which keeps imports
+cheap and lets tests swap in moto before the first call).
+"""
+
 import os
-import json
+from decimal import Decimal
+from functools import cache
+from typing import Any
+
 import boto3
-from decimal import Decimal, ROUND_DOWN
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
-REGION = os.environ.get("AWS_REGION", "us-east-1")
+_serializer = TypeSerializer()
+_deserializer = TypeDeserializer()
 
-endpoint = os.environ.get("ENDPOINT_URL")
-if not endpoint:
-    host = os.environ.get("LOCALSTACK_HOSTNAME")
-    if host:
-        endpoint = f"http://{host}:4566"
 
-_session = boto3.session.Session(region_name=REGION)
-if endpoint:
-    _dynamodb = _session.resource("dynamodb", endpoint_url=endpoint)
-    client = _session.client("dynamodb", endpoint_url=endpoint)
-else:
-    _dynamodb = _session.resource("dynamodb")
-    client = _session.client("dynamodb")
+def _endpoint() -> str | None:
+    # LocalStack injects AWS_ENDPOINT_URL into Lambda containers and boto3 honours
+    # it natively. ENDPOINT_URL is an explicit override for scripts and debugging.
+    return os.environ.get("ENDPOINT_URL") or None
+
+
+@cache
+def resource():
+    return boto3.resource("dynamodb", endpoint_url=_endpoint())
+
+
+@cache
+def client():
+    return boto3.client("dynamodb", endpoint_url=_endpoint())
+
 
 def table(name: str):
-    return _dynamodb.Table(name)
+    return resource().Table(name)
 
-def _json_default(x):
-    if isinstance(x, Decimal):
-        # if it's an integer value, return int; otherwise float for readability
-        if x == x.to_integral_value(rounding=ROUND_DOWN):
-            return int(x)
-        return float(x)
-    raise TypeError(f"Object of type {type(x).__name__} is not JSON serializable")
 
-def json_dumps(o) -> str:
-    return json.dumps(o, default=_json_default)
+def scan_all(name: str) -> list[dict[str, Any]]:
+    """Scan every page of a table. Fine at demo scale; see docs/architecture.md."""
+    tbl = table(name)
+    kwargs: dict[str, Any] = {}
+    items: list[dict[str, Any]] = []
+    while True:
+        page = tbl.scan(**kwargs)
+        items.extend(page.get("Items", []))
+        if "LastEvaluatedKey" not in page:
+            return items
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def serialize(item: dict[str, Any]) -> dict[str, Any]:
+    """Python dict -> low-level DynamoDB attribute map (for transact_write_items)."""
+    return {k: _serializer.serialize(v) for k, v in item.items()}
+
+
+def deserialize(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: _deserializer.deserialize(v) for k, v in item.items()}
+
+
+def to_json_number(value: Decimal) -> int | float:
+    return int(value) if value == value.to_integral_value() else float(value)

@@ -1,319 +1,140 @@
 # CafeOps
 
-> **Production-Inspired Serverless AWS Platform**
+[![CI](https://github.com/dj-3dub/CafeOps/actions/workflows/ci.yml/badge.svg)](https://github.com/dj-3dub/CafeOps/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Design. Deploy. Validate. Automate.**
+A serverless inventory and ordering API for a coffee shop, built on **AWS Lambda,
+API Gateway and DynamoDB**, defined in **Terraform**, and run locally on
+**LocalStack**. A single `make deploy` takes it from a clean machine to a tested,
+running API.
 
-[![CI](https://github.com/dj-3dub/CafeOps/actions/workflows/validate.yml/badge.svg)](https://github.com/dj-3dub/CafeOps/actions/workflows/validate.yml)
-[![License](https://img.shields.io/github/license/dj-3dub/CafeOps)](LICENSE)
-[![Last
-Commit](https://img.shields.io/github/last-commit/dj-3dub/CafeOps)](https://github.com/dj-3dub/CafeOps/commits/main)
-[![Repo
-Size](https://img.shields.io/github/repo-size/dj-3dub/CafeOps)](https://github.com/dj-3dub/CafeOps)
+The domain is small on purpose, so the effort goes into what makes a backend
+trustworthy. Stock can never go negative, an order is never half-applied, and every
+stock change is in an audit ledger. Each function has only the permissions it needs, and
+every change is checked by unit tests, an end-to-end smoke test and CI.
 
-**Terraform • AWS Lambda • API Gateway • DynamoDB • Python • LocalStack
-• Docker**
+![CafeOps console](docs/images/console.png)
 
-![CafeOps Architecture](docs/architecture/cafeops.svg)
+## Highlights
 
-## Table of Contents
+- **All-or-nothing orders.** An order is one DynamoDB transaction. It decrements stock
+  for every line, conditional on enough stock *and* on the price the customer was
+  quoted, writes a ledger entry per line, and writes the order. If any line fails,
+  nothing changes, and the API says which item failed and why.
+- **Audited stock.** Stock changes only through deliveries, adjustments, orders and
+  cancellations, and each change writes to the `StockMovements` ledger in the same
+  transaction. A GSI serves "history for this item, newest first".
+- **Order state machine.** `PLACED → PREPARING → READY → COMPLETED`, with `CANCELLED`
+  allowed before `READY`. Cancelling returns the stock. Status updates use optimistic
+  concurrency, so two people can't overwrite each other's change.
+- **Least-privilege IAM.** One role per function, generated from a per-function
+  permissions list. The `stock` function cannot read orders, and no function can delete a table.
+- **Consistent API behaviour.** Shared request parsing, validation, JSON error codes,
+  CORS, request ids and structured logging for all routes, applied by one decorator.
+- **Tested at two levels.** 33 unit tests run against an in-memory DynamoDB (moto) in
+  seconds, and a 19-check smoke test exercises the deployed stack end to end, including
+  overselling, partial orders and invalid transitions.
+- **CI that deploys.** GitHub Actions lints, unit-tests, validates Terraform, then
+  deploys the whole stack to LocalStack, smoke-tests it, and checks that a re-plan shows no drift.
 
--   Overview
--   Why I Built This
--   Engineering Philosophy
--   Design Philosophy
--   Engineering Principles
--   Objectives
--   Key Highlights
--   Technology Stack
--   Architecture
--   Repository Structure
--   Prerequisites
--   Quick Start
--   Makefile Interface
--   Development Workflow
--   Validation
--   AWS Architecture
--   AWS Services
--   AWS Competencies Demonstrated
--   Testing
--   Screenshots
--   Documentation
--   Roadmap
--   Lessons Learned
--   Portfolio Engineering Standard
--   License
--   Author
+## Architecture
 
-## Project Status
-
-  Component                         Status
-  ------------------------------ ------------
-  🏗 Infrastructure                    ✅
-  ☁ AWS Services                      ✅
-  🤖 Automation                       ✅
-  🧪 Validation                       🚧
-  📚 Documentation                    🚧
-  🚀 Production AWS Deployment    📅 Planned
-
-# Overview
-
-CafeOps is a production-inspired serverless application that models
-inventory, order processing, and stock management for a fictional coffee
-shop.
-
-Built with Terraform, AWS Lambda, API Gateway, DynamoDB, Python, and
-LocalStack, CafeOps demonstrates Infrastructure as Code, serverless
-application architecture, operational automation, validation, and modern
-cloud engineering practices through a fully reproducible local AWS
-environment.
-
-# Why I Built This
-
-CafeOps was developed as part of my AWS Certified Solutions Architect --
-Associate (SAA-C03) preparation. Rather than building isolated examples,
-I wanted to create a complete serverless platform that reflects
-production-inspired engineering practices.
-
-# Engineering Philosophy
-
-Every flagship project in my portfolio follows the same methodology:
-
--   Architecture First
--   Infrastructure as Code
--   Automation by Default
--   Validation Before Deployment
--   Documentation as Code
--   Repeatable Workflows
--   Operational Simplicity
-
-# Design Philosophy
-
-CafeOps is intentionally organized like a small production service
-instead of a tutorial. Every architectural decision favors
-maintainability, repeatability, and operational clarity.
-
-# Objectives
-
--   Provision infrastructure with Terraform
--   Build REST APIs using API Gateway and Lambda
--   Store data in DynamoDB
--   Develop against LocalStack
--   Automate deployment and validation
--   Demonstrate AWS SAA concepts
-
-# Key Highlights
-
--   Production-inspired architecture
--   Infrastructure as Code
--   LocalStack-powered development
--   Automated validation
--   GitHub Actions CI
--   Architecture-first documentation
-
-# Technology Stack
-
-  Category            Technology
-  ------------------- ----------------
-  Cloud               AWS
-  IaC                 Terraform
-  Compute             Lambda
-  API                 API Gateway
-  Database            DynamoDB
-  Language            Python
-  Local Development   LocalStack
-  Containers          Docker
-  Automation          GNU Make
-  CI                  GitHub Actions
-
-# Architecture
-
-See `docs/architecture/cafeops.svg` for the complete architecture.
-
-## Request Flow
-
-``` text
-Client
-  ↓
-API Gateway
-  ↓
-Lambda
-  ↓
-DynamoDB
-  ↓
-JSON Response
+```mermaid
+flowchart LR
+    client["Web console / curl"] -->|HTTPS| apigw["API Gateway<br/>(REST)"]
+    apigw -->|"/items"| items["λ items"]
+    apigw -->|"/orders"| orders["λ orders"]
+    apigw -->|"/stock"| stock["λ stock"]
+    items --> tItems[("Items")]
+    orders --> tItems
+    orders --> tOrders[("Orders")]
+    stock --> tItems
+    items & orders & stock --> tMoves[("StockMovements<br/>+ GSI sku-ts")]
 ```
 
-# Repository Structure
+Details: [docs/architecture.md](docs/architecture.md), covering the request lifecycle,
+data model, consistency rules, and what changes for a production deployment.
+Design reasoning is in the [decision records](docs/decisions/README.md).
 
-``` text
-CafeOps/
-├── docs/
-├── infra/
-├── scripts/
-├── src/
-├── tests/
-├── webui/
-├── Makefile
-└── README.md
+## Quick start
+
+Prerequisites: Docker, Terraform ≥ 1.6, Python ≥ 3.12, `curl`, `jq`. Run `make doctor` to check.
+
+```bash
+make deploy   # start LocalStack, deploy with Terraform, seed the menu, run the smoke test
+make ui       # web console at http://localhost:8080
+make down     # stop and reset
 ```
 
-# Prerequisites
+Without Docker, `make check` runs linting and the unit tests.
 
--   Docker
--   Terraform
--   Python 3
--   GNU Make
--   Git
+## API
 
-# Quick Start
+Base URL: `terraform -chdir=infra/terraform output -raw api_endpoint`
 
-``` bash
-make up
-make init
-make apply
-make seed
-make smoke
-make validate
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/items` | List the menu |
+| `POST` | `/items` | Create an item `{sku, name, price, stock?}` |
+| `GET` | `/items/{sku}` | Get one item |
+| `PUT` | `/items/{sku}` | Update `{name?, price?}`. Stock is not editable here |
+| `DELETE` | `/items/{sku}` | Delete an item |
+| `POST` | `/stock/in` | Receive stock `{sku, qty, reason?}` |
+| `POST` | `/stock/out` | Remove stock (waste, breakage) `{sku, qty, reason?}` |
+| `GET` | `/stock/movements?sku=…&limit=…` | Ledger for one item, newest first |
+| `GET` | `/orders?status=…` | List orders, newest first |
+| `POST` | `/orders` | Place an order `{items: [{sku, qty}]}` |
+| `GET` | `/orders/{id}` | Get one order with its status history |
+| `PATCH` | `/orders/{id}` | Change status `{status}` |
+
+```bash
+$ curl -s -X POST "$API/orders" -H 'Content-Type: application/json' \
+    -d '{"items":[{"sku":"ESP-001","qty":2},{"sku":"BAG-001","qty":500}]}'
+{
+  "error": {
+    "code": "INSUFFICIENT_STOCK",
+    "message": "Not enough stock to fulfil the order",
+    "details": [{"sku": "BAG-001", "reason": "insufficient_stock", "requested": 500, "available": 12}]
+  }
+}
 ```
 
-# Makefile Interface
+The espresso line in that request was not charged either.
 
--   Lifecycle
--   Infrastructure
--   Application
--   Validation
--   Documentation
--   Cleanup
+## Project layout
 
-# Development Workflow
-
-``` mermaid
-flowchart TD
-A[Clone]-->B[Deploy]
-B-->C[Seed]
-C-->D[Smoke Test]
-D-->E[Validate]
-E-->F[Destroy]
+```text
+src/
+  common/       http.py (decorator, errors, CORS, logging) · validation.py · ledger.py · dynamodb.py
+  handlers/     items.py · orders.py · stock.py (one Lambda each)
+tests/          unit tests against moto (in-memory DynamoDB)
+infra/terraform/
+  lambda.tf     the `functions` map: routes, permissions, packaging
+  iam.tf        per-function roles generated from that map
+  api_gateway.tf · dynamodb.tf · providers.tf · variables.tf · outputs.tf
+scripts/        seed.py · smoke.sh
+webui/          single-file React console
+docs/           architecture, runbook, decision records
 ```
 
-# Validation
+## Testing
 
-``` text
-✓ Docker
-✓ LocalStack
-✓ Terraform
-✓ Lambda
-✓ API Gateway
-✓ DynamoDB
-✓ Smoke Tests
+| Layer | What it covers | Run |
+|---|---|---|
+| Lint | ruff (Python), `terraform fmt` | `make lint` |
+| Unit | 33 tests: validation, transactions and rollback, state machine, ledger, error mapping, CORS | `make test` |
+| Integration | 19 checks against the deployed API through API Gateway | `make smoke` |
+| Drift | Re-running `terraform plan` after apply must show no changes | CI |
 
-PASSED: 28
-WARNINGS: 0
-FAILED: 0
-```
+## Roadmap
 
-# AWS Architecture
+- **Authentication:** a Cognito authorizer for staff, and API keys with usage plans for integrations.
+- **Real AWS deployment:** the S3 remote-state backend, then `-var use_localstack=false`.
+  The Terraform is written for it (see [architecture](docs/architecture.md#deploying-to-real-aws))
+  but has not yet been deployed to a real account.
+- **Alerts:** CloudWatch alarms on Lambda errors and API 5xx, and low-stock events through EventBridge and SNS.
+- **Scaling the order list:** a GSI on order status and creation time, plus cursor pagination.
 
-CafeOps demonstrates a modern serverless architecture built around
-managed AWS services and Infrastructure as Code.
+## License
 
-# AWS Services
-
-  Service       Purpose            Status
-  ------------- ----------------- --------
-  API Gateway   REST API             ✅
-  Lambda        Compute              ✅
-  DynamoDB      Persistence          ✅
-  IAM           Least Privilege      ✅
-  CloudWatch    Monitoring           🚧
-  SNS           Notifications        📅
-
-# AWS Competencies Demonstrated
-
-  SAA Domain                Demonstrated Through
-  ------------------------- -------------------------------------
-  Secure Architectures      IAM
-  Resilient Architectures   Stateless Lambda + DynamoDB
-  High Performance          API Gateway + Lambda
-  Cost Optimization         Serverless
-  Operational Excellence    Terraform + Automation + Validation
-
-# Testing
-
-Infrastructure checks, API verification, Lambda execution, DynamoDB
-connectivity, smoke tests, and validation are included.
-
-# Screenshots
-
--   Architecture
--   Web UI
--   LocalStack
--   Terraform
--   Validation
--   GitHub Actions
-
-# Documentation
-
--   Architecture Overview
--   Terraform Guide
--   Operational Runbook
--   Architecture Decision Records
--   Graphviz Diagrams
-
-# Roadmap
-
-## Phase 1
-
--   ✅ Core Platform
--   ✅ Validation
--   ✅ Web UI
-
-## Phase 2
-
--   [ ] CloudWatch
--   [ ] SNS
--   [ ] EventBridge
--   [ ] Cognito
-
-## Phase 3
-
--   [ ] SQS
--   [ ] Step Functions
--   [ ] S3
--   [ ] Production AWS Deployment
-
-# Lessons Learned
-
-Building CafeOps reinforced that successful cloud engineering is less
-about deploying individual AWS services and more about designing systems
-that are repeatable, maintainable, observable, and well documented.
-
-# Portfolio Engineering Standard
-
-Every flagship project in my portfolio includes:
-
--   Architecture documentation
--   Infrastructure as Code
--   Automation
--   Validation
--   Operational runbooks
--   Repeatable deployment workflows
-
-# License
-
-MIT License.
-
-# Author
-
-**Timothy Heverin**
-
-Infrastructure Engineer • Cloud Engineer • AWS Solutions Architect
-Associate Candidate
-
-AWS • Terraform • Linux • Python • Docker • Infrastructure as Code •
-Automation
-
-------------------------------------------------------------------------
-
-**Design. Deploy. Validate. Automate.**
+[MIT](LICENSE) © Timothy Heverin

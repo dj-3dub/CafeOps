@@ -1,0 +1,17 @@
+[project]
+name = "cafeops"
+version = "1.0.0"
+description = "Serverless inventory and ordering API for a coffee shop (AWS Lambda, API Gateway, DynamoDB, Terraform)."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

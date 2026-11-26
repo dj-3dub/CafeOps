@@ -1,125 +1,141 @@
-from common.dynamodb import table, json_dumps
-import json, os
-from decimal import Decimal
+"""Items: the menu catalogue (SKU, name, price, current stock).
 
-ITEMS_TABLE = os.environ.get("ITEMS_TABLE", "Items")
+Routes
+  GET    /items           list all items
+  POST   /items           create an item (records an initial IN movement)
+  GET    /items/{sku}     fetch one item
+  PUT    /items/{sku}     update name and/or price
+  DELETE /items/{sku}     delete an item
 
-CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization"
-}
+Stock is read-only here: it changes only through /stock and /orders, so every
+change is in the ledger.
+"""
 
-def _response(status, body):
-    headers = {"Content-Type": "application/json", **CORS}
-    return {"statusCode": status, "headers": headers, "body": json_dumps(body)}
+from typing import Any
 
-def _normalize(event):
-    rc = event.get("requestContext", {})
-    body = event.get("body")
-    # HTTP API v2
-    if isinstance(rc, dict) and rc.get("http"):
-        method = rc["http"].get("method")
-        path = event.get("rawPath") or event.get("path", "")
-        return method, path, body
-    # REST API v1 (stage prefix)
-    method = event.get("httpMethod")
-    path = event.get("path", "") or ""
-    stage = rc.get("stage")
-    if stage and path.startswith(f"/{stage}"):
-        path = path[len(stage) + 1 :]
-    return method, path or "/", body
+from botocore.exceptions import ClientError
 
-def handler(event, context):
-    method, path, body = _normalize(event)
+from common import validation as v
+from common.dynamodb import client, scan_all, serialize, table
+from common.http import (
+    Request,
+    api_handler,
+    bad_request,
+    conflict,
+    is_conditional_failure,
+    method_not_allowed,
+    not_found,
+)
+from common.ledger import IN, ITEMS_TABLE, movement, now_ms, put_movement
 
-    # CORS preflight
-    if method == "OPTIONS":
-        return _response(200, {})
 
-    if path.startswith("/items/"):
-        sku = path.split("/items/")[1]
-        if method == "GET":
-            return get_item(sku)
-        elif method == "PUT":
-            data = json.loads(body or "{}")
-            return update_item(sku, data)
-        elif method == "DELETE":
-            return delete_item(sku)
-        else:
-            return _response(405, {"error": "Method not allowed"})
+def route(req: Request) -> tuple[int, Any]:
+    if req.resource == "/items":
+        if req.method == "GET":
+            return 200, list_items()
+        if req.method == "POST":
+            return 201, create_item(req.json())
+        raise method_not_allowed(req)
 
-    if path == "/items":
-        if method == "GET":
-            return list_items()
-        elif method == "POST":
-            data = json.loads(body or "{}")
-            return create_item(data)
-        else:
-            return _response(405, {"error": "Method not allowed"})
+    if req.resource == "/items/{proxy+}":
+        sku = v.sku(req.proxy, field="sku (path)")
+        if req.method == "GET":
+            return 200, get_item(sku)
+        if req.method == "PUT":
+            return 200, update_item(sku, req.json())
+        if req.method == "DELETE":
+            delete_item(sku)
+            return 204, None
+        raise method_not_allowed(req)
 
-    return _response(404, {"error": "Not found"})
+    raise not_found("Route not found")
 
-def list_items():
-    tbl = table(ITEMS_TABLE)
-    resp = tbl.scan(Limit=100)
-    return _response(200, resp.get("Items", []))
 
-def get_item(sku: str):
-    tbl = table(ITEMS_TABLE)
-    resp = tbl.get_item(Key={"sku": sku})
-    if "Item" not in resp:
-        return _response(404, {"error": "Item not found"})
-    return _response(200, resp["Item"])
+handler = api_handler(route)
 
-def _to_decimal(val):
-    if isinstance(val, (float, int)):
-        return Decimal(str(val))
-    if isinstance(val, str):
-        try:
-            return Decimal(val)
-        except Exception:
-            return val
-    return val
 
-def _normalize_item_numbers(d: dict) -> dict:
-    out = dict(d)
-    if "price" in out:
-        out["price"] = _to_decimal(out["price"])
-    if "stock" in out:
-        out["stock"] = int(out["stock"])
-    return out
+def list_items() -> list[dict[str, Any]]:
+    return sorted(scan_all(ITEMS_TABLE), key=lambda item: item["sku"])
 
-def create_item(data: dict):
-    required = ["sku", "name", "price", "stock"]
-    for k in required:
-        if k not in data:
-            return _response(400, {"error": f"Missing field: {k}"})
-    item = _normalize_item_numbers(data)
-    tbl = table(ITEMS_TABLE)
-    tbl.put_item(Item=item, ConditionExpression="attribute_not_exists(sku)")
-    return _response(201, item)
 
-def update_item(sku: str, data: dict):
-    allowed = {"name", "price", "stock"}
-    updates = {k: v for k, v in data.items() if k in allowed}
+def get_item(sku: str) -> dict[str, Any]:
+    item = table(ITEMS_TABLE).get_item(Key={"sku": sku}).get("Item")
+    if not item:
+        raise not_found(f"Item {sku} not found")
+    return item
+
+
+def create_item(body: dict[str, Any]) -> dict[str, Any]:
+    v.reject_unknown(body, {"sku", "name", "price", "stock"})
+    for key in ("sku", "name", "price"):
+        if key not in body:
+            raise bad_request(f"Missing field: {key}")
+    sku = v.sku(body["sku"])
+    initial = v.quantity(body.get("stock", 0), field="stock", allow_zero=True)
+    ts = now_ms()
+    item = {
+        "sku": sku,
+        "name": v.name(body["name"]),
+        "price": v.price(body["price"]),
+        "stock": initial,
+        "created": ts,
+        "updated": ts,
+    }
+
+    # Item and its opening-stock movement are written in one transaction.
+    actions: list[dict[str, Any]] = [
+        {
+            "Put": {
+                "TableName": ITEMS_TABLE,
+                "Item": serialize(item),
+                "ConditionExpression": "attribute_not_exists(sku)",
+            }
+        }
+    ]
+    if initial:
+        actions.append(put_movement(movement(sku, initial, IN, "initial stock")))
+    try:
+        client().transact_write_items(TransactItems=actions)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "TransactionCanceledException":
+            raise conflict("ALREADY_EXISTS", f"Item {sku} already exists") from exc
+        raise
+    return item
+
+
+def update_item(sku: str, body: dict[str, Any]) -> dict[str, Any]:
+    if "stock" in body:
+        raise bad_request("Stock cannot be set directly; use POST /stock/in or /stock/out")
+    v.reject_unknown(body, {"name", "price"})
+    updates: dict[str, Any] = {}
+    if "name" in body:
+        updates["name"] = v.name(body["name"])
+    if "price" in body:
+        updates["price"] = v.price(body["price"])
     if not updates:
-        return _response(400, {"error": "Nothing to update"})
-    updates = _normalize_item_numbers(updates)
-    expr = "SET " + ", ".join([f"#{k} = :{k}" for k in updates])
-    names = {f"#{k}": k for k in updates}
-    values = {f":{k}": updates[k] for k in updates}
-    tbl = table(ITEMS_TABLE)
-    resp = tbl.update_item(
-        Key={"sku": sku},
-        UpdateExpression=expr,
-        ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
-        ReturnValues="ALL_NEW"
-    )
-    return _response(200, resp["Attributes"])
+        raise bad_request("Provide at least one of: name, price")
+    updates["updated"] = now_ms()
 
-def delete_item(sku: str):
-    tbl = table(ITEMS_TABLE)
-    tbl.delete_item(Key={"sku": sku})
-    return _response(204, {})
+    try:
+        result = table(ITEMS_TABLE).update_item(
+            Key={"sku": sku},
+            UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in updates),
+            ConditionExpression="attribute_exists(sku)",
+            ExpressionAttributeNames={f"#{k}": k for k in updates},
+            ExpressionAttributeValues={f":{k}": val for k, val in updates.items()},
+            ReturnValues="ALL_NEW",
+        )
+    except ClientError as exc:
+        if is_conditional_failure(exc):
+            raise not_found(f"Item {sku} not found") from exc
+        raise
+    return result["Attributes"]
+
+
+def delete_item(sku: str) -> None:
+    try:
+        table(ITEMS_TABLE).delete_item(Key={"sku": sku}, ConditionExpression="attribute_exists(sku)")
+    except ClientError as exc:
+        if is_conditional_failure(exc):
+            raise not_found(f"Item {sku} not found") from exc
+        raise

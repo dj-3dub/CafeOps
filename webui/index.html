@@ -1,219 +1,164 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>☕ Inventory (LocalStack)</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CafeOps Console</title>
     <style>
-      :root { --gap: 12px; }
-      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; color: #222; }
-      .row { display:flex; gap:var(--gap); align-items:center; flex-wrap:wrap; }
-      input, button, select { padding:8px 12px; font-size:14px; }
-      table { border-collapse: collapse; margin-top: 12px; width:100%; }
-      th, td { padding: 8px 10px; border: 1px solid #e5e5e5; text-align:left; }
-      .card { border:1px solid #eee; border-radius:12px; padding:16px; margin: 12px 0; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
-      .muted { color:#666; font-size:12px; }
-      .ok { color: #0a0; margin-top: 6px; }
-      .err { color: #c00; margin-top: 6px; white-space: pre-wrap; }
-      .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-      @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
-      .pill { background:#f6f6f6; padding:4px 8px; border-radius: 999px; font-size:12px; }
-      .right { text-align:right; }
+      :root {
+        --bg: #f7f6f3; --card: #fff; --ink: #1f2328; --muted: #6a737d; --line: #e4e2dc;
+        --accent: #7a4b2a; --ok: #1a7f37; --err: #cf222e; --warn: #9a6700;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+      header { padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--card); display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+      header h1 { margin: 0; font-size: 18px; }
+      header code { color: var(--muted); font-size: 12px; }
+      main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+      @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+      section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+      section.wide { grid-column: 1 / -1; }
+      h2 { margin: 0 0 12px; font-size: 15px; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+      th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+      td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+      input, select, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+      input { min-width: 0; }
+      button { cursor: pointer; }
+      button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+      button:disabled { opacity: .5; cursor: default; }
+      .low { color: var(--warn); font-weight: 600; }
+      .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: #eee; }
+      .PLACED { background: #ddf4ff; } .PREPARING { background: #fff8c5; } .READY { background: #dafbe1; }
+      .COMPLETED { background: #eaeef2; } .CANCELLED { background: #ffebe9; }
+      .toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px; padding: 10px 14px; border-radius: 8px; color: #fff; white-space: pre-wrap; }
+      .toast.ok { background: var(--ok); } .toast.err { background: var(--err); }
+      .muted { color: var(--muted); }
+      .scroll { overflow-x: auto; }
     </style>
-    <script>
-      // This value gets overwritten by webui/config.js created via scripts/write_webui_config.sh
-      window.API_BASE = "";
-    </script>
+    <script>window.API_BASE = "";</script>
+    <!-- Written by `make ui` with the deployed API URL. -->
     <script src="./config.js"></script>
-    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   </head>
   <body>
-    <h1>☕ Serverless Inventory (LocalStack)</h1>
     <div id="app"></div>
-
     <script>
-      const e = React.createElement;
+      const h = React.createElement;
+      const { useState, useEffect, useCallback } = React;
+      const API = (window.API_BASE || "").replace(/\/$/, "");
+      const money = (n) => "$" + Number(n).toFixed(2);
+      const NEXT = { PLACED: ["PREPARING", "CANCELLED"], PREPARING: ["READY", "CANCELLED"], READY: ["COMPLETED"] };
 
-      const qtyOptions = Array.from({length:10}, (_,i)=>i+1);
-
-      function number(v, fallback=0){
-        const n = Number(v);
-        return Number.isFinite(n) ? n : fallback;
+      async function api(method, path, body) {
+        const res = await fetch(API + path, {
+          method,
+          headers: body ? { "Content-Type": "application/json" } : {},
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const data = res.status === 204 ? null : await res.json();
+        if (!res.ok) {
+          const err = data && data.error;
+          const details = err && err.details ? "\n" + JSON.stringify(err.details) : "";
+          throw new Error(err ? `${err.code}: ${err.message}${details}` : `HTTP ${res.status}`);
+        }
+        return data;
       }
 
-      function App(){
-        const [api] = React.useState(window.API_BASE || "");
-        const [items, setItems] = React.useState([]);
-        const [msg, setMsg] = React.useState("");
-        const [error, setError] = React.useState("");
+      function App() {
+        const [items, setItems] = useState([]);
+        const [orders, setOrders] = useState([]);
+        const [cart, setCart] = useState({});
+        const [toast, setToast] = useState(null);
+        const [form, setForm] = useState({ sku: "", name: "", price: "", stock: "" });
 
-        // Create item form
-        const [sku, setSku]     = React.useState("ESP-001");
-        const [name, setName]   = React.useState("Espresso");
-        const [price, setPrice] = React.useState("3.50");
-        const [stock, setStock] = React.useState("10");
-
-        // Order builder
-        const [selSku, setSelSku] = React.useState("");
-        const [selQty, setSelQty] = React.useState(1);
-        const [cart, setCart]     = React.useState([]);
-
-        const fetchItems = async () => {
-          setError("");
-          try{
-            const r = await fetch(api + "/items", { headers: { "Accept":"application/json" }});
-            const j = await r.json();
-            setItems(j);
-            setMsg("Loaded items");
-            if(!selSku && j.length) setSelSku(j[0].sku);
-          }catch(err){ setError(err.toString()); }
+        const notify = (kind, text) => { setToast({ kind, text }); setTimeout(() => setToast(null), 4000); };
+        const run = (fn, ok) => async () => {
+          try { await fn(); if (ok) notify("ok", ok); await refresh(); }
+          catch (e) { notify("err", e.message); }
         };
 
-        const createItem = async () => {
-          setError("");
-          try{
-            const r = await fetch(api + "/items", {
-              method: "POST",
-              headers: {"Content-Type":"application/json"},
-              body: JSON.stringify({ sku, name, price: number(price), stock: parseInt(stock||"0",10) })
-            });
-            const j = await r.json();
-            if(!r.ok) throw new Error(typeof j==="string" ? j : JSON.stringify(j,null,2));
-            setMsg("Created item");
-            setSku(""); setName(""); setPrice(""); setStock("");
-            fetchItems();
-          }catch(err){ setError(err.toString()); }
-        };
+        const refresh = useCallback(async () => {
+          try {
+            const [i, o] = await Promise.all([api("GET", "/items"), api("GET", "/orders")]);
+            setItems(i); setOrders(o);
+          } catch (e) { notify("err", e.message); }
+        }, []);
+        useEffect(() => { if (API) refresh(); }, [refresh]);
 
-        const addToCart = () => {
-          if(!selSku) return;
-          const item = items.find(i => i.sku === selSku);
-          if(!item) return;
-          setCart(prev => {
-            const idx = prev.findIndex(l => l.sku === selSku);
-            if(idx >= 0){
-              const copy = [...prev];
-              copy[idx] = {...copy[idx], qty: copy[idx].qty + selQty};
-              return copy;
-            }
-            return [...prev, { sku: selSku, name: item.name, price: item.price, qty: selQty }];
-          });
-          setMsg("Added to cart");
-        };
+        if (!API) return h("p", { style: { padding: 24 } }, "API_BASE is not set. Run `make ui` to serve this page with the deployed API URL.");
 
-        const removeFromCart = (sku) => setCart(prev => prev.filter(l => l.sku !== sku));
-        const total = cart.reduce((sum, l) => sum + number(l.price)*l.qty, 0);
+        const cartLines = Object.entries(cart).filter(([, q]) => q > 0);
+        const priceOf = (sku) => (items.find((i) => i.sku === sku) || {}).price || 0;
+        const cartTotal = cartLines.reduce((t, [sku, q]) => t + priceOf(sku) * q, 0);
+        const field = (key, props) => h("input", { value: form[key], placeholder: key, onChange: (e) => setForm({ ...form, [key]: e.target.value }), ...props });
 
-        const placeOrder = async () => {
-          if(!cart.length) return;
-          setError("");
-          try{
-            const r = await fetch(api + "/orders", {
-              method: "POST",
-              headers: {"Content-Type":"application/json"},
-              body: JSON.stringify({ items: cart.map(l => ({ sku: l.sku, qty: l.qty })) })
-            });
-            const j = await r.json();
-            if(!r.ok) throw new Error(JSON.stringify(j, null, 2));
-            setMsg("Order placed: " + j.id);
-            setCart([]);
-            fetchItems(); // refresh stocks
-          }catch(err){ setError(err.toString()); }
-        };
+        return h(React.Fragment, null,
+          h("header", null, h("h1", null, "CafeOps Console"), h("code", null, API), h("button", { onClick: refresh }, "Refresh")),
+          h("main", null,
 
-        React.useEffect(()=>{ if(api) fetchItems(); }, [api]);
-
-        if(!api){
-          return e('p', {className:'err'}, "API_BASE not set. Run scripts/write_webui_config.sh and refresh.");
-        }
-
-        return e('div', null,
-          e('div', {className:'muted'}, "API: " + api),
-
-          e('div', {className:'grid'},
-            // Create Item card
-            e('div', {className:'card'},
-              e('h3', null, "Create Item"),
-              e('div', {className:'row'},
-                e('input', {style:{minWidth:120}, value:sku, onChange:e=>setSku(e.target.value), placeholder:'SKU'}),
-                e('input', {style:{minWidth:180}, value:name, onChange:e=>setName(e.target.value), placeholder:'Name'}),
-                e('input', {type:'number', step:'0.01', value:price, onChange:e=>setPrice(e.target.value), placeholder:'Price'}),
-                e('input', {type:'number', step:'1', value:stock, onChange:e=>setStock(e.target.value), placeholder:'Stock'}),
-                e('button', {onClick:createItem}, "Create")
-              ),
-              msg && e('div', {className:'ok'}, msg),
-              error && e('div', {className:'err'}, error)
+            h("section", null,
+              h("h2", null, "Menu & stock"),
+              h("div", { className: "scroll" }, h("table", null,
+                h("thead", null, h("tr", null, h("th", null, "SKU"), h("th", null, "Item"), h("th", { className: "num" }, "Price"), h("th", { className: "num" }, "Stock"), h("th", null, ""))),
+                h("tbody", null, items.map((it) => h("tr", { key: it.sku },
+                  h("td", null, h("code", null, it.sku)),
+                  h("td", null, it.name),
+                  h("td", { className: "num" }, money(it.price)),
+                  h("td", { className: "num " + (it.stock < 5 ? "low" : "") }, it.stock),
+                  h("td", null,
+                    h("button", { onClick: () => setCart({ ...cart, [it.sku]: (cart[it.sku] || 0) + 1 }), disabled: it.stock <= (cart[it.sku] || 0) }, "+ Cart"), " ",
+                    h("button", { onClick: run(() => api("POST", "/stock/in", { sku: it.sku, qty: 10, reason: "delivery" }), `Received 10 × ${it.name}`) }, "+10 delivery"))
+                ))))),
+              h("h2", { style: { marginTop: 16 } }, "Add item"),
+              h("div", { className: "row" },
+                field("sku", { style: { width: 100 } }), field("name", { style: { flex: 1 } }),
+                field("price", { type: "number", step: "0.01", style: { width: 90 } }), field("stock", { type: "number", style: { width: 80 } }),
+                h("button", { className: "primary", onClick: run(async () => {
+                  await api("POST", "/items", { sku: form.sku.toUpperCase(), name: form.name, price: Number(form.price), stock: Number(form.stock || 0) });
+                  setForm({ sku: "", name: "", price: "", stock: "" });
+                }, "Item created") }, "Create"))
             ),
 
-            // Build Order (dropdowns!)
-            e('div', {className:'card'},
-              e('h3', null, "Build Order"),
-              e('div', {className:'row'},
-                e('select', {value:selSku, onChange:e=>setSelSku(e.target.value), style:{minWidth:200}},
-                  items.length ? items.map(it => e('option', {key:it.sku, value:it.sku}, `${it.sku} — ${it.name} ($${it.price})`))
-                               : [e('option',{key:'none', value:''},"No items yet")]
-                ),
-                e('select', {value:selQty, onChange:e=>setSelQty(Number(e.target.value))},
-                  qtyOptions.map(q => e('option', {key:q, value:q}, q))
-                ),
-                e('button', {onClick:addToCart}, "Add to Cart")
-              ),
-              e('div', {className:'muted'}, "Select an item and quantity, then Add to Cart.")
-            )
-          ),
+            h("section", null,
+              h("h2", null, "New order"),
+              cartLines.length === 0
+                ? h("p", { className: "muted" }, "Add items from the menu.")
+                : h("table", null, h("tbody", null,
+                    cartLines.map(([sku, q]) => h("tr", { key: sku },
+                      h("td", null, h("code", null, sku)), h("td", { className: "num" }, "× " + q), h("td", { className: "num" }, money(priceOf(sku) * q)),
+                      h("td", null, h("button", { onClick: () => setCart({ ...cart, [sku]: q - 1 }) }, "−")))),
+                    h("tr", null, h("td", null, h("strong", null, "Total")), h("td"), h("td", { className: "num" }, h("strong", null, money(cartTotal))), h("td")))),
+              h("div", { className: "row", style: { marginTop: 12 } },
+                h("button", { className: "primary", disabled: !cartLines.length, onClick: run(async () => {
+                  const o = await api("POST", "/orders", { items: cartLines.map(([sku, qty]) => ({ sku, qty })) });
+                  setCart({}); notify("ok", `Order placed: ${money(o.total)}`);
+                }) }, "Place order"),
+                h("button", { disabled: !cartLines.length, onClick: () => setCart({}) }, "Clear"))
+            ),
 
-          // Cart + Place Order
-          e('div', {className:'card'},
-            e('h3', null, "Cart"),
-            cart.length === 0
-              ? e('div', {className:'muted'}, "Your cart is empty.")
-              : e('table', null,
-                  e('thead', null, e('tr', null,
-                    e('th', null, "SKU"), e('th', null, "Name"), e('th', null, "Qty"), e('th', null, "Price"), e('th', null, "Line Total"), e('th', null, "")
-                  )),
-                  e('tbody', null, cart.map(l =>
-                    e('tr', {key:l.sku},
-                      e('td', null, l.sku),
-                      e('td', null, l.name),
-                      e('td', null, l.qty),
-                      e('td', null, `$${number(l.price).toFixed(2)}`),
-                      e('td', null, `$${(number(l.price)*l.qty).toFixed(2)}`),
-                      e('td', null, e('button', {onClick:()=>removeFromCart(l.sku)}, "Remove"))
-                    )
-                  )),
-                  e('tfoot', null, e('tr', null,
-                    e('td', {colSpan:4, className:'right'}, e('strong', null, "Total")),
-                    e('td', null, e('strong', null, `$${total.toFixed(2)}`)),
-                    e('td', null)
-                  ))
-                ),
-            e('div', {className:'row'},
-              e('button', {onClick:placeOrder, disabled:cart.length===0}, "Place Order"),
-              e('span', {className:'pill'}, "Orders POST /orders")
-            )
+            h("section", { className: "wide" },
+              h("h2", null, "Orders"),
+              orders.length === 0 ? h("p", { className: "muted" }, "No orders yet.") :
+              h("div", { className: "scroll" }, h("table", null,
+                h("thead", null, h("tr", null, h("th", null, "Placed"), h("th", null, "Lines"), h("th", { className: "num" }, "Total"), h("th", null, "Status"), h("th", null, "Actions"))),
+                h("tbody", null, orders.map((o) => h("tr", { key: o.id },
+                  h("td", null, new Date(o.created).toLocaleTimeString()),
+                  h("td", null, o.lines.map((l) => `${l.qty}× ${l.name}`).join(", ")),
+                  h("td", { className: "num" }, money(o.total)),
+                  h("td", null, h("span", { className: "badge " + o.status }, o.status)),
+                  h("td", null, (NEXT[o.status] || []).map((s) =>
+                    h("button", { key: s, style: { marginRight: 6 }, onClick: run(() => api("PATCH", `/orders/${o.id}`, { status: s }), `Order → ${s}`) }, s === "CANCELLED" ? "Cancel" : "→ " + s)))
+                ))))))
           ),
-
-          // Items list
-          e('div', {className:'card'},
-            e('h3', null, "Items"),
-            e('button', {onClick:fetchItems}, "Refresh"),
-            e('table', null,
-              e('thead', null, e('tr', null, ['SKU','Name','Price','Stock'].map(h=>e('th',{key:h},h)))),
-              e('tbody', null, items.map(it =>
-                e('tr', {key:it.sku},
-                  e('td', null, it.sku),
-                  e('td', null, it.name),
-                  e('td', null, it.price),
-                  e('td', null, it.stock),
-                )
-              ))
-            )
-          )
+          toast && h("div", { className: "toast " + toast.kind }, toast.text)
         );
       }
 
-      ReactDOM.createRoot(document.getElementById('app')).render(React.createElement(App));
+      ReactDOM.createRoot(document.getElementById("app")).render(h(App));
     </script>
   </body>
 </html>
