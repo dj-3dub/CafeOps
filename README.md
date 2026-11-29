@@ -13,7 +13,11 @@ trustworthy. Stock can never go negative, an order is never half-applied, and ev
 stock change is in an audit ledger. Each function has only the permissions it needs, and
 every change is checked by unit tests, an end-to-end smoke test and CI.
 
-![CafeOps console](docs/images/console.png)
+![CafeOps console demo: placing an order, moving it through its states, and an order that fails atomically when stock runs out](docs/images/demo.gif)
+
+*Recorded against the stack running on LocalStack. Midway through, a second order sent
+straight to the API takes the bagels first. The next checkout fails as a whole, so the
+espresso in it isn't charged either.*
 
 ## Highlights
 
@@ -67,6 +71,8 @@ make down     # stop and reset
 ```
 
 Without Docker, `make check` runs linting and the unit tests.
+
+![CafeOps console](docs/images/console.png)
 
 ## API
 
