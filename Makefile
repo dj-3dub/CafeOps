@@ -38,14 +38,16 @@ API_URL  = $(AWS_ENDPOINT_URL)/_aws/execute-api/$$($(TF_OUT) api_id)/$$($(TF_OUT
 # curl and Python's ssl module need the emulator CA too. Set only on the commands
 # that call the API: exported globally, it would break pip and terraform init.
 API_TLS  = CURL_CA_BUNDLE="$(AWS_CA_BUNDLE)" SSL_CERT_FILE="$(AWS_CA_BUNDLE)"
+API_LABEL = AWS Emulator · $(API_URL)
 else ifeq ($(TARGET),aws)
 API_URL  = $$($(TF_OUT) api_endpoint)
 API_TLS  =
+API_LABEL = $(API_URL)
 else
 $(error TARGET must be emulator or aws, not "$(TARGET)")
 endif
 
-.PHONY: help doctor install lint test check up down env logs init plan apply drift destroy deploy seed smoke ui clean
+.PHONY: help doctor install lint test check up down env logs init plan apply drift destroy deploy seed smoke ui media clean
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -123,8 +125,16 @@ smoke: ## Run end-to-end smoke tests against the deployed API
 deploy: up apply seed smoke ## Full local run: start, deploy, seed, smoke test
 
 ui: ## Serve the web UI, proxying /api to the deployed API (UI_PORT, default 8080)
-	@echo 'window.API_BASE = "/api";' > webui/config.js
+	@printf 'window.API_BASE = "/api";\nwindow.API_LABEL = "%s";\n' "$(API_LABEL)" > webui/config.js
 	$(API_TLS) python3 scripts/ui_server.py "$(API_URL)" $(UI_PORT)
+
+media: install ## Re-record docs/images from a fresh stack: make down up apply seed media
+	@$(VENV)/bin/python -c "import playwright" 2>/dev/null || $(VENV)/bin/pip install -q -r requirements-media.txt
+	@printf 'window.API_BASE = "/api";\nwindow.API_LABEL = "%s";\n' "$(API_LABEL)" > webui/config.js
+	$(API_TLS) python3 scripts/ui_server.py "$(API_URL)" $(UI_PORT) >/dev/null 2>&1 & ui=$$!; \
+	  trap 'kill $$ui' EXIT; \
+	  for _ in $$(seq 30); do curl -sf -o /dev/null http://127.0.0.1:$(UI_PORT)/ && break; sleep 1; done; \
+	  $(VENV)/bin/python scripts/record_media.py http://localhost:$(UI_PORT)
 
 clean: ## Remove build output, caches and the virtualenv
 	rm -rf $(TF_DIR)/.build $(TF_DIR)/.terraform .venv .pytest_cache .ruff_cache .emulator

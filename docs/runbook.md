@@ -12,6 +12,7 @@
 | Check Terraform state matches the stack | `make drift` |
 | Open the web console | `make ui`, then http://localhost:8080 |
 | Stop everything and reset state | `make down` |
+| Re-record the README demo GIF and screenshot | `make down up apply seed media` (needs Google Chrome) |
 
 ## Inspecting a running stack
 

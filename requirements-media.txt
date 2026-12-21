@@ -1,0 +1,4 @@
+# Only for `make media`, which re-records docs/images. Uses the installed Google Chrome.
+playwright==1.66.1
+pillow>=10
+numpy>=1.26

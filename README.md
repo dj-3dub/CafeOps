@@ -16,7 +16,7 @@ every change is checked by unit tests, an end-to-end smoke test and CI.
 
 ![CafeOps console demo: placing an order, moving it through its states, and an order that fails atomically when stock runs out](docs/images/demo.gif)
 
-*Recorded against the local stack (on LocalStack, before the move to AWS Emulator). Midway through, a second order sent
+*Recorded against the stack running on AWS Emulator, with `make media`. Midway through, a second order sent
 straight to the API takes the bagels first. The next checkout fails as a whole, so the
 espresso in it isn't charged either.*
 
@@ -123,6 +123,7 @@ infra/terraform/
   api_gateway.tf · dynamodb.tf · providers.tf · variables.tf · outputs.tf
 infra/emulator/ Dockerfile for the pinned AWS Emulator
 scripts/        seed.py · smoke.sh · ui_server.py (serves the console, proxies the API)
+                record_media.py (re-records the README demo and screenshot)
 webui/          single-file React console
 docs/           architecture, runbook, decision records
 ```
