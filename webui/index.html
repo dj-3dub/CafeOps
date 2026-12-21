@@ -39,7 +39,7 @@
       .scroll { overflow-x: auto; }
     </style>
     <script>window.API_BASE = "";</script>
-    <!-- Written by `make ui` with the deployed API URL. -->
+    <!-- Written by `make ui`: API_BASE is the proxy path, API_LABEL names the backend. -->
     <script src="./config.js"></script>
     <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
@@ -97,7 +97,7 @@
         const field = (key, props) => h("input", { value: form[key], placeholder: key, onChange: (e) => setForm({ ...form, [key]: e.target.value }), ...props });
 
         return h(React.Fragment, null,
-          h("header", null, h("h1", null, "CafeOps Console"), h("code", null, API), h("button", { onClick: refresh }, "Refresh")),
+          h("header", null, h("h1", null, "CafeOps Console"), h("code", null, window.API_LABEL || API), h("button", { onClick: refresh }, "Refresh")),
           h("main", null,
 
             h("section", null,
