@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test against a deployed CafeOps API (LocalStack or AWS).
+# End-to-end smoke test against a deployed CafeOps API (AWS Emulator or AWS).
 # Exercises every route through API Gateway -> Lambda -> DynamoDB, including the
 # failure paths that matter: overselling, partial orders, invalid transitions.
 #

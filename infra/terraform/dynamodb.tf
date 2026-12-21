@@ -11,7 +11,7 @@ resource "aws_dynamodb_table" "items" {
   }
 
   point_in_time_recovery {
-    enabled = !var.use_localstack
+    enabled = true
   }
 }
 
@@ -26,7 +26,7 @@ resource "aws_dynamodb_table" "orders" {
   }
 
   point_in_time_recovery {
-    enabled = !var.use_localstack
+    enabled = true
   }
 }
 
@@ -59,6 +59,6 @@ resource "aws_dynamodb_table" "movements" {
   }
 
   point_in_time_recovery {
-    enabled = !var.use_localstack
+    enabled = true
   }
 }

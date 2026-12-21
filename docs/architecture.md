@@ -30,7 +30,7 @@ flowchart LR
 | Security | One IAM role per function, scoped to its tables and actions ([ADR 0005](decisions/0005-least-privilege-iam.md)) |
 | Observability | One JSON log line per request (request id, route, status, latency) in a log group per function with 14-day retention |
 | Infrastructure | Terraform, generated with `for_each` from one `functions` map in `infra/terraform/lambda.tf` |
-| Local cloud | LocalStack 4.14.0 in Docker ([ADR 0001](decisions/0001-pin-localstack.md)) |
+| Local cloud | AWS Emulator 1.0.1348 in Docker, pinned and checksum-verified ([ADR 0007](decisions/0007-aws-emulator.md)) |
 
 ## Request lifecycle
 
@@ -85,16 +85,21 @@ Correctness rests on DynamoDB conditional writes and transactions ([ADR 0003](de
 
 ## Deploying to real AWS
 
-The same Terraform targets AWS with `-var use_localstack=false`. The provider then
-drops the LocalStack endpoints and dummy credentials and uses the normal AWS credential
-chain, point-in-time recovery is turned on for every table, and the `api_endpoint` output
-becomes the real `execute-api` URL. Nothing AWS-reserved (credentials, region, endpoint)
-is set in the Lambda environment.
+The Terraform has no emulator-specific settings. Locally, `make` points the AWS provider
+at AWS Emulator through the standard environment variables (`AWS_ENDPOINT_URL`,
+`AWS_SHARED_CREDENTIALS_FILE`, `AWS_CA_BUNDLE`), so the emulator runs exactly the
+configuration that would ship, point-in-time recovery included. `make apply TARGET=aws`
+leaves those variables out and uses the normal AWS credential chain.
+
+The provider's `allowed_account_ids` defaults to the emulator's fixed account
+(`000000000000`), so a `terraform apply` with real credentials fails before it changes
+anything. To deploy to AWS, set `TF_VAR_allowed_account_ids='["<account-id>"]'`.
+Nothing AWS-reserved (credentials, region, endpoint) is set in the Lambda environment.
 
 This path passes `terraform validate` but has not yet been deployed to a real account.
 Before a production deployment, it also needs:
 
-- **Remote state:** an S3 backend with locking. State is currently local, which only suits LocalStack.
+- **Remote state:** an S3 backend with locking. State is currently local, which only suits the emulator.
 - **Authentication:** a Cognito authorizer or API keys with usage plans.
 - **Restricted CORS:** `cors_allow_origin` set to the console's real origin.
 - **Alarms:** on Lambda errors and throttles, and API Gateway 5xx.

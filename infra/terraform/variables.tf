@@ -1,13 +1,7 @@
-variable "use_localstack" {
-  description = "Deploy to LocalStack (true) or to a real AWS account using the default credential chain (false)."
-  type        = bool
-  default     = true
-}
-
-variable "localstack_endpoint" {
-  description = "LocalStack edge endpoint used by Terraform when use_localstack is true."
-  type        = string
-  default     = "http://localhost:4566"
+variable "allowed_account_ids" {
+  description = "AWS accounts Terraform may deploy to. The default is AWS Emulator's fixed account; set your own account ID to deploy to AWS."
+  type        = list(string)
+  default     = ["000000000000"]
 }
 
 variable "aws_region" {

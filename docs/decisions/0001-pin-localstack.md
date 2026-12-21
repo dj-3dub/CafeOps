@@ -1,6 +1,6 @@
 # 0001: Pin LocalStack to 4.14.0
 
-**Status:** Accepted
+**Status:** Superseded by [0007](0007-aws-emulator.md)
 
 ## Context
 The project originally used `localstack/localstack:latest`. LocalStack releases after
