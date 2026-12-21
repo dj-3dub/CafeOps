@@ -70,8 +70,8 @@ resource "aws_lambda_function" "fn" {
   timeout          = 10
 
   environment {
-    # Credentials, region and (on LocalStack) the endpoint are supplied by the
-    # Lambda runtime. Setting AWS_* variables here is rejected by real AWS.
+    # Credentials and region are supplied by the Lambda runtime, on AWS and on
+    # AWS Emulator alike. Setting AWS_* variables here is rejected by real AWS.
     variables = merge(local.tables, {
       LOG_LEVEL         = var.log_level
       CORS_ALLOW_ORIGIN = var.cors_allow_origin

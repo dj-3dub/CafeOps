@@ -18,8 +18,10 @@ _deserializer = TypeDeserializer()
 
 
 def _endpoint() -> str | None:
-    # LocalStack injects AWS_ENDPOINT_URL into Lambda containers and boto3 honours
-    # it natively. ENDPOINT_URL is an explicit override for scripts and debugging.
+    # In Lambda the default endpoint is right, on AWS and on AWS Emulator (which
+    # routes a function's AWS calls to itself without setting any variable).
+    # Outside Lambda, boto3 honours AWS_ENDPOINT_URL natively; ENDPOINT_URL is an
+    # explicit override for scripts and debugging.
     return os.environ.get("ENDPOINT_URL") or None
 
 

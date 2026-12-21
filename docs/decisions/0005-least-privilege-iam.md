@@ -21,6 +21,7 @@ log group only.
 ## Consequences
 - A bug or compromise in one function is limited to what that function legitimately needs.
   For example, `stock` cannot read orders and nothing can delete a table.
-- The permission list must change when code starts using a new action. LocalStack's free
-  edition does not enforce IAM, so a missing permission would first show up on real AWS
-  (or with IAM enforcement in a paid LocalStack plan). This is a known gap in local testing.
+- The permission list must change when code starts using a new action. AWS Emulator does
+  not evaluate IAM policies the way AWS does, and never denies a request signed with its
+  own key, so a missing permission would first show up on real AWS. This is a known gap
+  in local testing (see [ADR 0007](0007-aws-emulator.md)).

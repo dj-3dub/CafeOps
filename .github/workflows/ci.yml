@@ -51,9 +51,12 @@ jobs:
       - run: terraform validate
 
   integration:
-    name: Deploy to LocalStack and smoke test
+    name: Deploy to AWS Emulator and smoke test
     needs: [python, terraform]
     runs-on: ubuntu-latest
+    env:
+      # Read by docker-compose.yml; the Makefile sets the same value.
+      EMULATOR_HOME: ${{ github.workspace }}/.emulator
     steps:
       - uses: actions/checkout@v4
 
@@ -62,7 +65,7 @@ jobs:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false # keep `terraform output -raw` clean for the Makefile
 
-      - name: Start LocalStack
+      - name: Start AWS Emulator
         run: make up
 
       - name: Deploy
@@ -75,8 +78,8 @@ jobs:
         run: make smoke
 
       - name: Re-plan shows no drift
-        run: terraform -chdir=infra/terraform plan -detailed-exitcode -input=false
+        run: make drift
 
-      - name: LocalStack logs
+      - name: AWS Emulator logs
         if: failure()
         run: docker compose logs --tail=200

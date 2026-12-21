@@ -22,3 +22,6 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# AWS Emulator per-run credentials and CA bundle (written by `make up`)
+.emulator/

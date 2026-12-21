@@ -8,16 +8,25 @@ import boto3
 import pytest
 from moto import mock_aws
 
+# Keep the tests hermetic: whatever the shell points boto3 at (the emulator's env from
+# `make`, or a profile in ~/.aws), requests must go to moto. An endpoint_url in a config
+# file would bypass moto just as AWS_ENDPOINT_URL would, so no config file is read.
 os.environ.update(
     AWS_DEFAULT_REGION="us-east-1",
+    AWS_REGION="us-east-1",
     AWS_ACCESS_KEY_ID="testing",
     AWS_SECRET_ACCESS_KEY="testing",
+    AWS_CONFIG_FILE=os.devnull,
+    AWS_SHARED_CREDENTIALS_FILE=os.devnull,
     ITEMS_TABLE="Items",
     ORDERS_TABLE="Orders",
     MOVES_TABLE="StockMovements",
 )
 os.environ.pop("ENDPOINT_URL", None)
 os.environ.pop("AWS_ENDPOINT_URL", None)
+os.environ.pop("AWS_PROFILE", None)
+os.environ.pop("AWS_SESSION_TOKEN", None)
+os.environ.pop("AWS_CA_BUNDLE", None)
 
 from common import dynamodb
 from handlers import items, orders, stock

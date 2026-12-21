@@ -1,20 +1,28 @@
 services:
-  localstack:
-    # Pinned: LocalStack releases after 4.14 require an auth token to start.
-    # See docs/decisions/0001-pin-localstack.md.
-    image: localstack/localstack:4.14.0
-    container_name: cafeops-localstack
+  aws-emulator:
+    # AWS Emulator, pinned and checksum-verified in infra/emulator/Dockerfile.
+    # See docs/decisions/0007-aws-emulator.md.
+    build: infra/emulator
+    image: cafeops/aws-emulator:1.0.1348
+    container_name: cafeops-aws-emulator
+    # Run as the host user, so the credentials and CA files the emulator writes
+    # are readable by Terraform and the scripts. The Makefile sets these.
+    user: "${EMULATOR_UID:-1000}:${EMULATOR_GID:-1000}"
+    command: ["--port", "9297", "--telemetry", "off"]
     ports:
-      - "127.0.0.1:4566:4566"
+      - "127.0.0.1:9297:9297"
     environment:
-      - SERVICES=apigateway,dynamodb,iam,lambda,logs,sts
-      - AWS_DEFAULT_REGION=us-east-1
-      - DEBUG=${LOCALSTACK_DEBUG:-0}
+      # The emulator writes its per-run credentials, config and CA bundle to
+      # $HOME/.aws/emulator/9297/. The config file holds absolute paths, so the
+      # folder is mounted at the same path on the host and in the container.
+      - HOME=${EMULATOR_HOME:?run through make, which sets EMULATOR_HOME}
     volumes:
-      # LocalStack runs each Lambda in its own container, so it needs the Docker socket.
-      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "${EMULATOR_HOME}:${EMULATOR_HOME}"
+    # State is in memory; going over the cap kills the emulator and loses it.
+    mem_limit: 2g
+    memswap_limit: 2g
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
-      interval: 5s
+      test: ["CMD-SHELL", "curl -sf --cacert \"$$HOME/.aws/emulator/9297/ca.pem\" https://127.0.0.1:9297/__admin/health"]
+      interval: 2s
       timeout: 3s
-      retries: 20
+      retries: 30
